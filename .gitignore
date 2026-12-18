@@ -1,0 +1,8 @@
+*.purgebak
+*.dedupebak
+*.log
+*.dwl
+*.dwl2
+_PurgeOut_*/
+dwgpurge_*/
+.lock
