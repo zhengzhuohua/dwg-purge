@@ -220,7 +220,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/RecoverPurg
 powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/RecoverPurgeRunner.ps1" `
   -ListFile "$env:TEMP\dwgpurge_recover\state\list.txt" `
   -StateDir "$env:TEMP\dwgpurge_recover\state" -LogDir "$env:TEMP\dwgpurge_recover\logs" `
-  -ChunkSize 3 -Limit 10 -StallSec 300
+  -ChunkSize 8 -Limit 10 -StallSec 300
 ```
 
 验证账本和逐图日志后，移除 `-Limit 10` 再正式运行。完整 AutoCAD 和可加载的 Drawing Purge 插件为必需条件；Runner 会临时追加 AutoCAD 用户配置中的 `ACAD` 支持路径以加载 `acaddoc.lsp`，正常结束或下次启动时尝试还原。运行期间不要同时启动另一份 Runner、手工 AutoCAD 实例或更改该配置。处理前会把图纸备份到 StateDir 的同级 `backup` 文件夹：成功后删除，失败保留；需预留足够空间。弹窗处理器仅自动应答列明的已知对话框，遇到未知弹窗应停止并人工检查。RECOVER 会改写图纸；仅在用户明确授权后运行，并先对副本试跑。若恢复或保存失败，保留备份并人工核查，不能据此覆盖源图。

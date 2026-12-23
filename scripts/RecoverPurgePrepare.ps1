@@ -228,6 +228,6 @@ Write-Host ('  跳过       : {0} 张{1}' -f $skipped.Count, $(if ($skipped.Coun
 Write-Host ('  预计耗时   : 约 {0:N1} 小时（按 2.5 分钟/张；大图审计可能更久）' -f $estH)
 Write-Host
 Write-Host '  下一步: 先小批验证'
-Write-Host ('    RecoverPurgeRunner.ps1 -ListFile "{0}" -StateDir "{1}" -ChunkSize 5 -Limit 10 -StallSec 300' -f $listOut, $StateDir)
+Write-Host ('    RecoverPurgeRunner.ps1 -ListFile "{0}" -StateDir "{1}" -ChunkSize 8 -Limit 10 -StallSec 300' -f $listOut, $StateDir)
 Write-Host '  正式运行: 同时开一个窗口跑 RecoverPurgeWatchdog.ps1（见 SKILL.md）'
 
