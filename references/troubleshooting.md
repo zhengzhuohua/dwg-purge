@@ -75,46 +75,23 @@ CoreHeartBeat
 ERROR: Something went wrong. ErrorStatus=53.
 ```
 
-**这张图 accoreconsole 根本打不开，与清理引擎 / 插件无关**（原生与插件引擎都通过 accoreconsole 打开图纸）。
-验证方法：不用插件、只给一个
-空脚本跑一遍，如果同样 53，就确认是文件/环境问题（不是 profile / 模板问题——同机同模板别的图都能开）。
+**这次 accoreconsole 打不开该图**。这不等于文件一定损坏，也不能仅凭 53 归因于 AEC 或排除环境因素。可先用同一 AutoCAD 版本、空脚本和副本复测；如果仍为 53，可继续尝试完整 AutoCAD 的 GUI `RECOVER`。
 
-### 先分清两种（看 stage2 的转换结果）
+### 自动 RECOVER 尝试
 
-| 类型 | 判定 | 处理 |
-|---|---|---|
-| **A. 可转换型**（大多数） | 2026 报 53，但 2018 `AUDIT→SAVEAS` 能打开（stage2 记 `Success`/`Grew`） | 按 2018 `AUDIT` → `SAVEAS` 2013 → 2026 purge 手工转换；转换脚本未随本 skill 提供 |
-| **B. 真打不开型**（少数） | 2018 也 53：stage2 记 **`ConvertFailed`**，`.conv.log` 同样是 `ErrorStatus=53`，**没有 `.wbp.dwg` 产出** | 见下节「B 型：GUI RECOVER 手工救」 |
+本仓库提供 `RecoverPurgePrepare.ps1`、`RecoverPurgeRunner.ps1` 和配套 LISP/监视脚本。它通过完整 AutoCAD GUI 进程执行 RECOVER，再由新打开文档的 `acaddoc.lsp` 接续 Drawing Purge 和保存。它是修复尝试，不保证成功；RECOVER/保存可能改写文件，所以必须先用副本验证，并在用户授权后处理原件。Runner 会临时追加 AutoCAD 用户配置 `ACAD` 支持路径，正常退出或下次启动时尝试恢复；启动前记录当前配置并关闭其他 AutoCAD/Runner 实例。失败备份保留在 StateDir 同级 `backup` 中，先核验备份存在与大小，再考虑重试。
 
-常见于含 AEC 对象（Architecture / MEP 垂直产品专有对象）的图纸——这类大多是 A 型，转一下就能清。
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/RecoverPurgePrepare.ps1" `
+  -ReportCsv "<OutDir>\report.csv" -StateDir "$env:TEMP\dwgpurge_recover\state"
 
-### B 型：两个版本的 accoreconsole 都打不开
+powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/RecoverPurgeRunner.ps1" `
+  -ListFile "$env:TEMP\dwgpurge_recover\state\list.txt" `
+  -StateDir "$env:TEMP\dwgpurge_recover\state" -LogDir "$env:TEMP\dwgpurge_recover\logs" `
+  -ChunkSize 3 -Limit 10 -StallSec 300
+```
 
-说明 **DWG 数据区已损坏**（文件头还是好的 `AC1018`，`AcDb:` 也在，但内容读不进去）。
-2026-12-17 实测中**已试过、不要再重复的无效路径**：
-
-- 在 accoreconsole 里跑 `_.RECOVER` → 立即回到命令提示符，毫无交互（RECOVER 需要 GUI 对话框）
-- `-INSERT <坏文件>`（插入空白模板当块）→ 输出 `*无效*`
-- 复制到 C 盘短英文路径再试 → 仍然 53（排除路径长、锁、同步）
-- 同目录 `.bak` / `.sv$`、全盘同大小副本 → 通常都没有
-
-**唯一可行：用 GUI 版 AutoCAD 手工 RECOVER（acad.exe，2018/2026 都行）**
-
-1. 打开 AutoCAD → 新建空白图 → 命令行 `RECOVER` → 选这张 DWG
-2. 打开后 `AUDIT` → `Y` → `SAVEAS` → 类型选 **AutoCAD 2013 DWG**（→ AC1027）→ 覆盖原路径
-   （AutoCAD 会自动留一个 `<原名>.bak`，大小=原文件）
-3. 回来补清：该文件在 report 里已有 `Error(53)` 记录。失败项续跑会重试，可直接用原 OutDir 续跑；
-   也可以**另开 OutDir + FileList** 单独跑（若已单独清理，更新主报告该行，避免重复处理）：
-   ```powershell
-   DwgPurgeBatch.ps1 -Path "<根目录>" -FileList "<这两张的清单.txt>" -InPlace -OutDir "<新OutDir>" -TimeoutSec 900
-   ```
-   （文件已是 AC1027 → 2026 直接清，不用再走 2018）
-4. 更新主 `report.csv` 的这行：`Error(53)` → `Success`（SizeAfter=最终大小）；若使用了外部 stage2
-   报表，也同步更新其 `ConvertFailed` 行。
-5. ⚠ AC1018→AC1027 的格式升级可能让文件**略变大**——正常，别当成失败。
-
-GUI 里 `RECOVER` 也打不开 → 这张图基本没救：从源头重新要，或去同步盘历史版本里找更早的副本。
-A 型按上述 2018→2026 流程转换后清理即可；B 型一般占极少数，把清单交给用户用 GUI 救即可。
+先检查 `ledger.csv`、`failed.csv` 和每张图的 AutoCAD 日志，再移除 `-Limit 10` 扩大运行范围。该工具依赖完整 AutoCAD、Drawing Purge 插件及 Windows PowerShell 5.1。RECOVER 失败时保留原件和备份，转人工检查或从历史版本恢复；不要手工编辑主 `report.csv` 伪造成功状态。实施细节、状态格式、已知风险见 `references/recover-purge.md`。
 
 ## 压缩率异常高（90% 以上）是否正常
 

@@ -105,8 +105,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/scan_scope.
 1. `DedupeScan.ps1` —— 只读查重（几分钟）
 2. `DedupePurge.ps1` —— 每组只清 keeper，再把结果回填同组副本
 3. `DwgPurgeBatch.ps1` 续跑 —— 清掉没进重复组的独立文件（已处理的自动跳过）
-4. 剩下 `Error(53)` 等打不开的，走 stage2 转换（2018 AUDIT→SAVEAS → 2026 purge），不要直接跳过；
-   若 2018 也 53 → stage2 记 `ConvertFailed` → 属「真打不开型」，转 `references/troubleshooting.md` 的 **GUI RECOVER** 流程
+4. 剩余 `Error(53)` 先按 `references/troubleshooting.md` 检查；可使用随本 skill 提供的 GUI AutoCAD `RECOVER` 流程尝试修复，不能保证每张都能恢复。
 
 ```powershell
 # 4a. 查重（只读，不改任何文件）
@@ -120,8 +119,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/DedupePurge
   -MinSizeMB <阈值> -TimeoutSec 600
 
 # 4c. 续跑剩下的（同第 5 步命令，-OutDir 相同）
-# 4d. Error(53) 等打不开的图纸，按 references/troubleshooting.md 单独处理；
-#     转换/修复流程未随本 skill 附带脚本，需按文档手工执行
+# 4d. Error(53) 按 references/troubleshooting.md 的 RECOVER 流程处理
 ```
 
 要点：
@@ -209,6 +207,33 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/Cleanup_Aft
 **默认只读**，列出残留（中断留下的 `.purgebak`、可删的临时文件），
 并区分"可安全删除"和"图纸可能被写坏、建议还原"。加 `-Purge` 才删，`-Restore` 才还原。
 
+## Error(53) 图纸恢复
+
+`Error(53)` 表示当前 `accoreconsole` 无法打开图纸；原因可能包括 AEC 对象、文件损坏或环境问题，不能仅凭该状态断定图纸损坏。可用完整 AutoCAD 的 `RECOVER` 流程做自动化尝试，细节见 `references/recover-purge.md`。
+
+先小批验证，再考虑正式运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/RecoverPurgePrepare.ps1" `
+  -ReportCsv "<主批次OutDir>\report.csv" -StateDir "$env:TEMP\dwgpurge_recover\state"
+
+powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/RecoverPurgeRunner.ps1" `
+  -ListFile "$env:TEMP\dwgpurge_recover\state\list.txt" `
+  -StateDir "$env:TEMP\dwgpurge_recover\state" -LogDir "$env:TEMP\dwgpurge_recover\logs" `
+  -ChunkSize 3 -Limit 10 -StallSec 300
+```
+
+验证账本和逐图日志后，移除 `-Limit 10` 再正式运行。完整 AutoCAD 和可加载的 Drawing Purge 插件为必需条件；Runner 会临时追加 AutoCAD 用户配置中的 `ACAD` 支持路径以加载 `acaddoc.lsp`，正常结束或下次启动时尝试还原。运行期间不要同时启动另一份 Runner、手工 AutoCAD 实例或更改该配置。处理前会把图纸备份到 StateDir 的同级 `backup` 文件夹：成功后删除，失败保留；需预留足够空间。弹窗处理器仅自动应答列明的已知对话框，遇到未知弹窗应停止并人工检查。RECOVER 会改写图纸；仅在用户明确授权后运行，并先对副本试跑。若恢复或保存失败，保留备份并人工核查，不能据此覆盖源图。
+
+进度查看：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/Show_RecoverProgress.ps1" `
+  -StateDir "$env:TEMP\dwgpurge_recover\state" -Watch
+```
+
+运行看门狗时，使用独立窗口；它只应针对该恢复任务启动的 AutoCAD 进程，不要与其他 AutoCAD 实例并行运行。失败项可用 `RecoverPurgePrepare.ps1 -RetryFailed` 清除失败记录后续跑，重复失败的图纸转人工处理。
+
 ## 长任务（超过 1 小时）必须做的三件事
 
 1. **固定 `-OutDir`**，让续跑生效。中断后重跑同一条命令即可从断点继续，
@@ -261,6 +286,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/Cleanup_Aft
 | `scripts/DwgPurgeBatch.ps1` | 批量清理入口，默认 Auto→Native，保留 `-Engine Plugin`；支持续跑 / 原地 / 超时 / 防并发 / `-FileList` |
 | `scripts/Cleanup_AfterPurge.ps1` | 残留扫描与还原，默认只读 |
 | `scripts/Show_Progress.ps1` | 读 report.csv 显示进度仪表盘，支持 `-Watch` 循环刷新 |
+| `scripts/RecoverPurgePrepare.ps1` | 从报告或路径清单生成 RECOVER 输入清单和启动模板 |
+| `scripts/RecoverPurgeRunner.ps1` | 用完整 AutoCAD 分批运行 RECOVER、Drawing Purge 和保存 |
+| `scripts/RecoverPurgeWatchdog.ps1` | 监视恢复批次是否卡住 |
+| `scripts/RecoverPurgeDialogs.ps1` | 应答已知 AutoCAD 模态对话框 |
+| `scripts/RecoverPurge.lsp`、`scripts/RecoverPurgeAcadDoc.lsp` | 在 RECOVER 打开新文档后接续清理脚本 |
+| `scripts/Show_RecoverProgress.ps1` | 查看 RECOVER 账本、失败和进度 |
 
 ## 启动方式的选择
 

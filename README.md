@@ -15,7 +15,7 @@
 
 - `Mechanical - Xref.dwg`：原图 325,216 B → 原生 305,541 B，插件 304,614 B（相差约 927 B / 0.3%）。两者对象统计一致：47 blocks / 0 xrefs / 38 layers / 5 linetypes，未发现 `ACAD_DGN` 字典。
 - 5 张 Mechanical 样例（约 0.13–0.31 MB）：原生引擎另存模式约 22.5 秒、原地模式约 18.1 秒，5/5 成功。
-- 说明：本机只在 AutoCAD 2024 实测；未在含真实 DGN 孤儿数据或复杂外部参照的代表性生产图纸上验证。原生引擎不执行 `AUDIT`（实测清理前置 `AUDIT` 会让样例文件偏大），损坏图纸请按排错文档用 GUI `RECOVER` 处理。
+- 说明：本机只在 AutoCAD 2024 实测；未在含真实 DGN 孤儿数据或复杂外部参照的代表性生产图纸上验证。原生引擎不执行 `AUDIT`（实测清理前置 `AUDIT` 会让样例文件偏大）。accoreconsole 报 `Error(53)` 时，技能现附完整 AutoCAD GUI `RECOVER` 自动尝试脚本；先在副本小批验证，细节见 `SKILL.md` 和 `references/recover-purge.md`。
 
 ## 能力
 
