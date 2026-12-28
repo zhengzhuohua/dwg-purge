@@ -211,6 +211,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/Cleanup_Aft
 
 `Error(53)` 表示当前 `accoreconsole` 无法打开图纸；原因可能包括 AEC 对象、文件损坏或环境问题，不能仅凭该状态断定图纸损坏。可用完整 AutoCAD 的 `RECOVER` 流程做自动化尝试，细节见 `references/recover-purge.md`。
 
+**本机装有天正建筑（Tangent T20/T30）时优先用它**（`-AcadMode Auto`，默认）：`RecoverPurgePrepare.ps1` 与 `RecoverPurgeRunner.ps1` 会自动探测「Tangent 配置 + 已安装的对应 AutoCAD（优先 AutoCAD 2018）」，无需手写 `-AcadExe` / `-AcadRegKey` 等参数——starter 模板取 Tangent 的 `ACAD.DWT`，Runner 克隆一份 `<配置名>_RP` 配置运行（不改用户原配置，可与用户开着的天正窗口并行），临时把 `acaddoc.lsp` 注入 `%APPDATA%\Tangent\<配置名>\sys`，自动使用 `/p`、`__COMPAT_LAYER=RunAsInvoker` 与原生 `-PURGE`，结束后自动还原注入文件并删除克隆配置。实测 T20+2018 远快于默认 2026（8 张含 20 MB 大图共 3 分 39 秒；2026 约 45–50 秒/张，本轮 452 MB 用了约 45 分钟）。需要强制改用默认 AutoCAD 时加 `-AcadMode Default`；`-AcadMode Tangent` 要求必须用 Tangent（找不到直接报错）。可用 `RecoverPurgeRunner.ps1 -ListFile x -DetectOnly` 查看当前会选用哪个引擎。Tangent 优先只作用于 RECOVER 流程；普通清理（`DwgPurgeBatch` / `accoreconsole`）仍用默认安装的 `accoreconsole`，不受影响。
+
 先小批验证，再考虑正式运行：
 
 ```powershell
@@ -220,10 +222,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/RecoverPurg
 powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/RecoverPurgeRunner.ps1" `
   -ListFile "$env:TEMP\dwgpurge_recover\state\list.txt" `
   -StateDir "$env:TEMP\dwgpurge_recover\state" -LogDir "$env:TEMP\dwgpurge_recover\logs" `
-  -ChunkSize 8 -Limit 10 -StallSec 300
+  -ChunkSize 10 -ChunkMaxMB 60 -Limit 10 -StallSec 300
 ```
 
-验证账本和逐图日志后，移除 `-Limit 10` 再正式运行。完整 AutoCAD 和可加载的 Drawing Purge 插件为必需条件；Runner 会临时追加 AutoCAD 用户配置中的 `ACAD` 支持路径以加载 `acaddoc.lsp`，正常结束或下次启动时尝试还原。运行期间不要同时启动另一份 Runner、手工 AutoCAD 实例或更改该配置。处理前会把图纸备份到 StateDir 的同级 `backup` 文件夹：成功后删除，失败保留；需预留足够空间。弹窗处理器仅自动应答列明的已知对话框，遇到未知弹窗应停止并人工检查。RECOVER 会改写图纸；仅在用户明确授权后运行，并先对副本试跑。若恢复或保存失败，保留备份并人工核查，不能据此覆盖源图。
+验证账本和逐图日志后，移除 `-Limit 10` 再正式运行。批大小由 `-ChunkSize`（单批张数上限，默认 8）与 `-ChunkMaxMB`（单批原始体积上限 MB，默认 0 不限制）共同决定：`-ChunkSize 10 -ChunkMaxMB 60` 时 ≤5 MB 小图每批 8–10 张、5–20 MB 约 3–5 张、>20 MB 1–2 张，按体积自适应；每批至少 1 张。实测分批开销与推荐取值见 `references/recover-purge.md`。
+
+完整 AutoCAD 为必需条件。默认模式依赖可加载的 Drawing Purge 插件（`DWG-PURGE-CONSOLE`）；Tangent 优先模式与 `-NativePurge` 使用内置 `-PURGE`，不需要插件。Runner 会临时追加 AutoCAD 用户配置中的 `ACAD` 支持路径以加载 `acaddoc.lsp`（Tangent 模式改为注入 `%APPDATA%\Tangent\<配置名>\sys`），正常结束或下次启动时尝试还原。默认模式运行期间不要同时启动另一份 Runner、手工 AutoCAD 实例或更改该配置；Tangent 模式使用克隆配置，允许与用户自己的天正窗口并行。处理前会把图纸备份到 StateDir 的同级 `backup` 文件夹：成功后删除，失败保留；需预留足够空间。弹窗处理器仅自动应答列明的已知对话框，遇到未知弹窗应停止并人工检查。RECOVER 会改写图纸；仅在用户明确授权后运行，并先对副本试跑。若恢复或保存失败，保留备份并人工核查，不能据此覆盖源图。
 
 进度查看：
 
@@ -286,8 +290,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/Show_Recove
 | `scripts/DwgPurgeBatch.ps1` | 批量清理入口，默认 Auto→Native，保留 `-Engine Plugin`；支持续跑 / 原地 / 超时 / 防并发 / `-FileList` |
 | `scripts/Cleanup_AfterPurge.ps1` | 残留扫描与还原，默认只读 |
 | `scripts/Show_Progress.ps1` | 读 report.csv 显示进度仪表盘，支持 `-Watch` 循环刷新 |
-| `scripts/RecoverPurgePrepare.ps1` | 从报告或路径清单生成 RECOVER 输入清单和启动模板 |
-| `scripts/RecoverPurgeRunner.ps1` | 用完整 AutoCAD 分批运行 RECOVER、Drawing Purge 和保存 |
+| `scripts/RecoverPurgePrepare.ps1` | 从报告或路径清单生成 RECOVER 输入清单和启动模板（检测到 Tangent 时默认取 Tangent 模板） |
+| `scripts/RecoverPurgeRunner.ps1` | 用完整 AutoCAD 分批运行 RECOVER、Drawing Purge 和保存（默认 `-AcadMode Auto`：有 Tangent 优先 Tangent） |
+| `scripts/TangentDetect.ps1` | 探测本机天正建筑（Tangent T20/T30）配置与对应 AutoCAD，供 Prepare / Runner 优先选用 |
 | `scripts/RecoverPurgeWatchdog.ps1` | 监视恢复批次是否卡住 |
 | `scripts/RecoverPurgeDialogs.ps1` | 应答已知 AutoCAD 模态对话框 |
 | `scripts/RecoverPurge.lsp`、`scripts/RecoverPurgeAcadDoc.lsp` | 在 RECOVER 打开新文档后接续清理脚本 |

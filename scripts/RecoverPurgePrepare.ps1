@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Prepare a RecoverPurge batch for drawings accoreconsole cannot open (Error(53) etc.).
 
@@ -26,7 +26,12 @@
     Show_RecoverProgress.ps1. Default %TEMP%\dwgpurge_recover\state.
 
 .PARAMETER Template
-    Blank .dwt copied to <StateDir>\starter.dwg. Default: acadiso.dwt of the installed AutoCAD.
+    Blank .dwt copied to <StateDir>\starter.dwg. Default: Tangent (天正建筑) template when installed,
+    otherwise acadiso.dwt of the installed AutoCAD.
+
+.PARAMETER TemplateMode
+    Auto (default): prefer the Tangent template when Tangent is installed; Default: installed AutoCAD;
+    Tangent: require Tangent.
 
 .PARAMETER SortBy
     Size (default: small drawings first) or Name.
@@ -53,6 +58,7 @@ param(
     [string]$Status = 'Error(53)',
     [string]$StateDir = (Join-Path $env:TEMP 'dwgpurge_recover\state'),
     [string]$Template = '',
+    [ValidateSet('Auto', 'Default', 'Tangent')][string]$TemplateMode = 'Auto',
     [ValidateSet('Size', 'Name')][string]$SortBy = 'Size',
     [switch]$RetryFailed,
     [int[]]$RetryIdx = @()
@@ -68,10 +74,25 @@ function Format-Size([long]$b) {
     return "$b B"
 }
 
+# Tangent (天正建筑) is preferred when installed: its template is older-format (AC1021) so both the
+# 2018/Tangent engine and the default AutoCAD can open the starter drawing.
+$tangentPick = $null
+if ($TemplateMode -ne 'Default') {
+    $lib = Join-Path $PSScriptRoot 'TangentDetect.ps1'
+    if (Test-Path -LiteralPath $lib) {
+        . $lib
+        if (Get-Command Resolve-TangentEngine -ErrorAction SilentlyContinue) { $tangentPick = Resolve-TangentEngine }
+    }
+    if ($TemplateMode -eq 'Tangent' -and -not $tangentPick) { throw '未找到 Tangent（天正建筑）及其匹配的 AutoCAD；请用 -Template 指定模板或改 -TemplateMode Default。' }
+}
+
 function Resolve-Template([string]$explicit) {
     if ($explicit) {
         if (Test-Path -LiteralPath $explicit) { return $explicit }
         throw ("模板不存在: " + $explicit)
+    }
+    if ($tangentPick -and $tangentPick.Template -and (Test-Path -LiteralPath $tangentPick.Template)) {
+        return $tangentPick.Template
     }
     $c = @()
     foreach ($rel in @(Get-ChildItem 'HKCU:\Software\Autodesk\AutoCAD' -ErrorAction SilentlyContinue | Sort-Object PSChildName -Descending)) {
@@ -189,8 +210,14 @@ if (-not (Test-Path -LiteralPath $starter)) {
     $tpl = Resolve-Template $Template
     Copy-Item -LiteralPath $tpl -Destination $starter -Force
     Write-Host ("  starter.dwg 已从模板复制: " + $tpl)
+    if ($tangentPick -and $tpl -eq $tangentPick.Template) {
+        Write-Host ("  引擎偏好: 检测到 Tangent " + $tangentPick.Profile + "（" + $tangentPick.AcadExe + "），Runner 默认优先使用它（-AcadMode Default 可强制改用默认 AutoCAD）")
+    }
 } else {
     Write-Host ("  starter.dwg 已存在，沿用: " + $starter)
+    if ($tangentPick) {
+        Write-Host ("  引擎偏好: 检测到 Tangent " + $tangentPick.Profile + "，Runner 默认优先使用它（-AcadMode Default 可强制改用默认 AutoCAD）")
+    }
 }
 
 # ---------------------------------------------------------------- write list
@@ -228,6 +255,7 @@ Write-Host ('  跳过       : {0} 张{1}' -f $skipped.Count, $(if ($skipped.Coun
 Write-Host ('  预计耗时   : 约 {0:N1} 小时（按 2.5 分钟/张；大图审计可能更久）' -f $estH)
 Write-Host
 Write-Host '  下一步: 先小批验证'
-Write-Host ('    RecoverPurgeRunner.ps1 -ListFile "{0}" -StateDir "{1}" -ChunkSize 8 -Limit 10 -StallSec 300' -f $listOut, $StateDir)
+Write-Host ('    RecoverPurgeRunner.ps1 -ListFile "{0}" -StateDir "{1}" -ChunkSize 10 -ChunkMaxMB 60 -Limit 10 -StallSec 300' -f $listOut, $StateDir)
+Write-Host '          体积自适应: 小图<=5MB 每批最多10张; 5-20MB 每批3-5张; >20MB 每批1-2张 (ChunkMaxMB=60)'
 Write-Host '  正式运行: 同时开一个窗口跑 RecoverPurgeWatchdog.ps1（见 SKILL.md）'
 

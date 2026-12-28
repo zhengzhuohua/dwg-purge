@@ -1,9 +1,10 @@
-param(
+﻿param(
   [Parameter(Mandatory=$true)][string]$ListFile,
   [string]$StateDir = (Join-Path $env:TEMP 'dwgpurge_recover\state'),
   [string]$LogDir   = (Join-Path $env:TEMP 'dwgpurge_recover\logs'),
   [string]$BackupDir = '',
   [int]$ChunkSize = 8,
+  [double]$ChunkMaxMB = 0,
   [int]$StallSec = 480,
   [int]$HardSec = 0,
   [int]$Limit = 0,
@@ -12,6 +13,12 @@ param(
   [string]$Starter = '',
   [string]$AcadExe = '',
   [string]$AcadRegKey = '',
+  [string]$AcadExtraArgs = '',
+  [switch]$CompatRunAsInvoker,
+  [switch]$AllowRunningAcad,
+  [switch]$NativePurge,
+  [ValidateSet('Auto', 'Default', 'Tangent')][string]$AcadMode = 'Auto',
+  [string]$TangentDir = '',
   [switch]$DetectOnly
 )
 
@@ -65,10 +72,52 @@ function Resolve-AcadProfileKey([string]$explicit) {
   throw 'AutoCAD profile General key (with ACAD value) not found. Pass -AcadRegKey <HKCU path>.'
 }
 
-$acad = Resolve-AcadExe $AcadExe
-$script:acadReg = Resolve-AcadProfileKey $AcadRegKey
+# ---- engine selection: prefer Tangent (天正建筑 T20/T30) when installed ----
+$tangentLib = Join-Path $PSScriptRoot 'TangentDetect.ps1'
+if (Test-Path -LiteralPath $tangentLib) { . $tangentLib }
+$tangent = $null
+$tangentCloneName = ''
+$tangentCloneKey = ''
+$engineMode = 'Default'
+if ($AcadMode -eq 'Tangent' -and ($AcadExe -or $AcadRegKey)) {
+  throw '-AcadMode Tangent cannot be combined with -AcadExe / -AcadRegKey.'
+}
+if ($AcadMode -ne 'Default' -and -not $AcadExe -and -not $AcadRegKey -and (Get-Command Resolve-TangentEngine -ErrorAction SilentlyContinue)) {
+  $tangent = Resolve-TangentEngine -PreferDir $TangentDir
+  if ($AcadMode -eq 'Tangent' -and -not $tangent) {
+    throw 'Tangent (天正建筑) + a matching AutoCAD install was not found. Pass -AcadMode Default to use the default AutoCAD instead.'
+  }
+}
+if ($tangent) {
+  $engineMode = 'Tangent'
+  $acad = $tangent.AcadExe
+  $tangentCloneName = $tangent.Profile + '_RP'
+  $tangentCloneKey = Join-Path $tangent.ProfilesKey $tangentCloneName
+  $script:acadReg = Join-Path $tangentCloneKey 'General'   # cloned for real after the DetectOnly block
+  # Tangent mode always runs a cloned profile -> safe to run alongside the user's own T20 window,
+  # needs __COMPAT_LAYER=RunAsInvoker (2018 acad.exe carries a RUNASADMIN compat flag) and native -PURGE
+  # (the 2018 Tangent session does not load the Drawing Purge plugin).
+  $AllowRunningAcad = $true
+  $CompatRunAsInvoker = $true
+  $NativePurge = $true
+  $pArg = '/p "' + $tangentCloneName + '"'
+  if ($AcadExtraArgs -notmatch [regex]::Escape($pArg)) {
+    if ($AcadExtraArgs) { $AcadExtraArgs = $AcadExtraArgs + ' ' + $pArg } else { $AcadExtraArgs = $pArg }
+  }
+} else {
+  $acad = Resolve-AcadExe $AcadExe
+  $script:acadReg = Resolve-AcadProfileKey $AcadRegKey
+}
 
 if ($DetectOnly) {
+  Write-Output ("mode      = " + $engineMode + "  (-AcadMode " + $AcadMode + ")")
+  if ($tangent) {
+    Write-Output ("tangent   = " + $tangent.Profile + " @ " + $tangent.AcadExe + "  install=" + $tangent.InstallDir)
+    Write-Output ("tangentSys= " + $tangent.AcaddocDir + "  (acaddoc.lsp injected here during the run)")
+    Write-Output ("clone     = " + $tangentCloneKey + "  (copied from " + $tangent.Profile + ", removed after run)")
+    Write-Output ("acadArgs  = " + $AcadExtraArgs)
+    Write-Output ("native    = " + $NativePurge + "  compatRunAsInvoker=" + $CompatRunAsInvoker + "  allowRunningAcad=" + $AllowRunningAcad)
+  }
   Write-Output ("acadExe   = " + $acad + "  (exists=" + (Test-Path -LiteralPath $acad) + ")")
   Write-Output ("acadReg   = " + $script:acadReg)
   Write-Output ("starter   = " + $Starter + "  (exists=" + (Test-Path -LiteralPath $Starter) + ")")
@@ -139,6 +188,39 @@ function Add-AcadSupport([string]$dir) {
   Set-ItemProperty -LiteralPath $script:acadReg -Name 'ACAD' -Value $new
 }
 
+# Tangent mode resets the profile ACAD support path on startup, so acaddoc.lsp is also
+# injected into %APPDATA%\Tangent\<TArch>\sys for the duration of the run and restored afterwards.
+$tangentInjectMarker = Join-Path $StateDir 'tangent_acaddoc_marker.txt'
+
+function Restore-TangentInject {
+  if (-not (Test-Path -LiteralPath $tangentInjectMarker)) { return }
+  try {
+    $lines = @([System.IO.File]::ReadAllLines($tangentInjectMarker, $utf8))
+    if ($lines.Count -ge 2) {
+      $tgt = $lines[0]; $how = $lines[1]
+      if ($how -eq 'backup' -and (Test-Path -LiteralPath ($tangentInjectMarker + '.orig'))) {
+        Copy-Item -LiteralPath ($tangentInjectMarker + '.orig') -Destination $tgt -Force
+      } elseif (Test-Path -LiteralPath $tgt) {
+        Del-File $tgt
+      }
+    }
+  } catch { }
+  Del-File $tangentInjectMarker
+  Del-File ($tangentInjectMarker + '.orig')
+}
+
+function Set-TangentInject([string]$dir, [string]$srcAcaddoc) {
+  if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+  $tgt = Join-Path $dir 'acaddoc.lsp'
+  $how = 'created'
+  if (Test-Path -LiteralPath $tgt) {
+    Copy-Item -LiteralPath $tgt -Destination ($tangentInjectMarker + '.orig') -Force
+    $how = 'backup'
+  }
+  [System.IO.File]::WriteAllLines($tangentInjectMarker, @($tgt, $how), $utf8)
+  Copy-Item -LiteralPath $srcAcaddoc -Destination $tgt -Force
+}
+
 # ---- short path helper (ASCII only) ----
 $cs = @'
 using System;
@@ -194,7 +276,7 @@ function Cleanup-Locks([string]$dwgPath) {
 }
 
 # ---- preflight ----
-if (@(Get-Process -Name acad -ErrorAction SilentlyContinue).Count -gt 0) { throw 'acad.exe is already running; close it first.' }
+if (-not $AllowRunningAcad -and @(Get-Process -Name acad -ErrorAction SilentlyContinue).Count -gt 0) { throw 'acad.exe is already running; close it first.' }
 if (-not (Test-Path -LiteralPath $ledgerFile)) {
   [System.IO.File]::WriteAllText($ledgerFile, "idx,status,before,after,seconds,path`r`n", $utf8)
 }
@@ -202,9 +284,26 @@ $acadDocSrc = Join-Path $PSScriptRoot 'RecoverPurgeAcadDoc.lsp'
 if (-not (Test-Path -LiteralPath $acadDocSrc)) { throw ("Missing " + $acadDocSrc) }
 Copy-Item -LiteralPath $acadDocSrc -Destination (Join-Path $StateDir 'acaddoc.lsp') -Force
 
+Restore-TangentInject   # clean leftovers of a previous crashed run
+if ($tangent) {
+  # fresh clone of the Tangent profile each run; the user's own profile is never modified
+  if (Test-Path -LiteralPath $tangentCloneKey) { Remove-Item -LiteralPath $tangentCloneKey -Recurse -Force }
+  Copy-Item -LiteralPath $tangent.ProfileKey -Destination $tangentCloneKey -Recurse -Force
+  Write-Log ("engine=tangent profile=" + $tangent.Profile + " clone=" + $tangentCloneName + " acad=" + $tangent.AcadExe + " nativePurge=" + $NativePurge + " runAsInvoker=" + $CompatRunAsInvoker + " allowRunningAcad=" + $AllowRunningAcad)
+  Set-TangentInject $tangent.AcaddocDir (Join-Path $StateDir 'acaddoc.lsp')
+  Write-Log ("acaddoc injected: " + (Join-Path $tangent.AcaddocDir 'acaddoc.lsp'))
+} else {
+  Write-Log ("engine=default acad=" + $acad)
+}
+
 $paths = @([System.IO.File]::ReadAllLines($ListFile, [System.Text.Encoding]::UTF8) | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
 $total = $paths.Count
-Write-Log ("list=" + $ListFile + " total=" + $total + " chunk=" + $ChunkSize + " stall=" + $StallSec + "s hard=" + $HardSec + "s backup=" + $BackupDir)
+# sizes for adaptive chunking (ChunkMaxMB); -1 when the file is missing/unreadable
+$sizes = New-Object 'long[]' $total
+for ($i = 0; $i -lt $total; $i++) {
+  try { $sizes[$i] = (Get-Item -LiteralPath $paths[$i] -ErrorAction Stop).Length } catch { $sizes[$i] = -1 }
+}
+Write-Log ("list=" + $ListFile + " total=" + $total + " chunk=" + $ChunkSize + " chunkMaxMB=" + $ChunkMaxMB + " stall=" + $StallSec + "s hard=" + $HardSec + "s backup=" + $BackupDir)
 
 Restore-AcadSupport   # recover from a previous interrupted run
 Add-AcadSupport $StateDir
@@ -231,7 +330,23 @@ try {
       if ($left -lt $take) { $take = $left }
     }
     if ($take -gt $pending.Count) { $take = $pending.Count }
-    $chunkIdx = @($pending.GetRange(0, $take))
+    if ($ChunkMaxMB -gt 0) {
+      # adaptive chunking: never exceed ChunkSize drawings nor ChunkMaxMB of
+      # original bytes (one drawing always fits, even if it alone is larger)
+      $sel = New-Object System.Collections.Generic.List[int]
+      $accMB = 0.0
+      for ($j = 0; $j -lt $take; $j++) {
+        $idxJ = $pending[$j]
+        $mbJ = 0.0
+        if ($sizes[$idxJ - 1] -gt 0) { $mbJ = $sizes[$idxJ - 1] / 1MB }
+        if ($sel.Count -gt 0 -and ($accMB + $mbJ) -gt $ChunkMaxMB) { break }
+        $sel.Add($idxJ)
+        $accMB += $mbJ
+      }
+      $chunkIdx = @($sel)
+    } else {
+      $chunkIdx = @($pending.GetRange(0, $take))
+    }
     $chunkNo++
 
     # build chunk entries with short paths and before sizes
@@ -298,13 +413,18 @@ try {
     $env:RP_STATE = $StateDir.Replace('\', '/')
     $env:RP_LSP = $lspFwd
     $env:RP_ACTIVE = '1'
+    if ($NativePurge) { $env:RP_PURGE_NATIVE = '1' } else { $env:RP_PURGE_NATIVE = '0' }
 
-    Write-Log ("chunk " + $chunkNo + " start: idx " + (($entries | ForEach-Object { $_.Idx }) -join ',') + " size=" + $entries.Count)
+    $chunkMB = [math]::Round((($entries | ForEach-Object { [double]$_.Before }) | Measure-Object -Sum).Sum / 1MB, 1)
+    Write-Log ("chunk " + $chunkNo + " start: idx " + (($entries | ForEach-Object { $_.Idx }) -join ',') + " size=" + $entries.Count + " (" + $chunkMB + "MB)")
 
     $doneBefore = (Read-Done).Count
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $acad
-    $psi.Arguments = '"' + $Starter + '" /b "' + $bootFile + '"'
+    $argLine = '"' + $Starter + '" /b "' + $bootFile + '"'
+    if ($AcadExtraArgs) { $argLine = $AcadExtraArgs + ' ' + $argLine }
+    $psi.Arguments = $argLine
+    if ($CompatRunAsInvoker) { try { $psi.EnvironmentVariables['__COMPAT_LAYER'] = 'RunAsInvoker' } catch { } }
     $psi.UseShellExecute = $false
     $psi.WorkingDirectory = $StateDir
     $psi.RedirectStandardOutput = $true
@@ -416,6 +536,11 @@ try {
   }
 } finally {
   Restore-AcadSupport
+  Restore-TangentInject
+  if ($tangentCloneKey -and (Test-Path -LiteralPath $tangentCloneKey)) {
+    try { Remove-Item -LiteralPath $tangentCloneKey -Recurse -Force } catch { }
+    if ($tangent) { try { Write-Log 'tangent cleanup: acaddoc restored, clone profile removed' } catch { } }
+  }
 }
 
 # ---- summary ----

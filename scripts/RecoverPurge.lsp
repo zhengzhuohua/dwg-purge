@@ -101,20 +101,36 @@
   (princ))
 
 ;; Called by acaddoc.lsp when a recovered drawing has just opened.
-(defun rp-doc-open (/ cur idx sp scr)
+(defun rp-doc-open (/ cur idx sp scr lines)
   (setq cur (car (rp-read-file (rp-state-path "cur.txt"))))
   (if cur
     (progn
       (setq idx (atoi cur))
       (setq sp (substr cur (+ 2 (strlen (itoa idx)))))
       (setq scr (rp-state-path (strcat "work_" (itoa idx) ".scr")))
-      (if (rp-write-lines scr
-            (list
-              "(setvar \"ISAVEBAK\" 0)"
-              "DWG-PURGE-CONSOLE"
-              "QSAVE"
-              (strcat "(rp-after " (itoa idx) " \"" sp "\")")
-              "(rp-next)"))
+      (if (= (getenv "RP_PURGE_NATIVE") "1")
+        (setq lines
+          (list
+            "(setvar \"ISAVEBAK\" 0)"
+            "_.-PURGE"
+            "Regapps"
+            "*"
+            "N"
+            "_.-PURGE"
+            "All"
+            "*"
+            "N"
+            "_.QSAVE"
+            (strcat "(rp-after " (itoa idx) " \"" sp "\")")
+            "(rp-next)"))
+        (setq lines
+          (list
+            "(setvar \"ISAVEBAK\" 0)"
+            "DWG-PURGE-CONSOLE"
+            "QSAVE"
+            (strcat "(rp-after " (itoa idx) " \"" sp "\")")
+            "(rp-next)")))
+      (if (rp-write-lines scr lines)
         (command "_.SCRIPT" scr))))
   (princ))
 
